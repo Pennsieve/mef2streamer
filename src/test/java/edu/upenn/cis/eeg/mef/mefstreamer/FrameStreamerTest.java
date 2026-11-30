@@ -1,7 +1,9 @@
 package edu.upenn.cis.eeg.mef.mefstreamer;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import org.junit.Test;
 
@@ -85,5 +87,41 @@ public class FrameStreamerTest {
 		assertEquals(1.0, header.getVoltageConversionFactor(), 1e-12);
 		assertTrue("expected default factor in: " + meta,
 				meta.contains("\"voltage_conversion_factor\":1.0"));
+	}
+
+	@Test
+	public void scanOnlyIsOffUnlessSetToOne() {
+		assertFalse(FrameStreamer.scanOnly(null));
+		assertFalse(FrameStreamer.scanOnly(""));
+		assertFalse(FrameStreamer.scanOnly("  "));
+		assertFalse(FrameStreamer.scanOnly("0"));
+		assertTrue(FrameStreamer.scanOnly("1"));
+		assertTrue(FrameStreamer.scanOnly(" 1 "));
+	}
+
+	@Test
+	public void scanOnlyRejectsAnythingElse() {
+		// "true" falling back to a full decode would look like a slow scan,
+		// not like a mistake.
+		for (String bad : new String[] {"true", "yes", "2", "on"}) {
+			try {
+				FrameStreamer.scanOnly(bad);
+				fail("expected " + bad + " to be rejected");
+			} catch (IllegalArgumentException expected) {
+				assertTrue(expected.getMessage().contains("MEF_SCAN_ONLY"));
+			}
+		}
+	}
+
+	@Test
+	public void scanMarksTheChannelMetaAndKeepsEveryOtherField() {
+		String meta = FrameStreamer.channelMetaJson(
+				"LA01", "SEEG", "desc", 0.1, 300.0, 512.0, 0.25, 111L, 222L);
+
+		String marked = FrameStreamer.withScanOnly(meta);
+
+		assertFalse("a full run must not carry the key: " + meta, meta.contains("scan_only"));
+		assertTrue(marked.endsWith(",\"scan_only\":true}"));
+		assertTrue(marked.startsWith(meta.substring(0, meta.length() - 1)));
 	}
 }

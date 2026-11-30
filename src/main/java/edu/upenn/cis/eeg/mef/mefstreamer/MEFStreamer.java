@@ -145,8 +145,9 @@ public final class MEFStreamer implements Closeable {
 	 * 
 	 * @param noBlocks the number of blocks you want to read
 	 * 
-	 * @return the decompressed blocks that were read
-	 * 
+	 * @return the blocks that were read: decompressed, or with times and
+	 *         sample counts only when this streamer does not decompress
+	 *
 	 * @throws IOException if thrown when reading the file
 	 */
 	public List<TimeSeriesPage> getNextBlocks(int noBlocks)
@@ -167,6 +168,21 @@ public final class MEFStreamer implements Closeable {
 			int lengthOfBlockBytes =
 					Ints.checkedCast(
 							redHeader.compressed_bytes());
+			int sampleCount = Ints.checkedCast(redHeader.sample_count());
+
+			if (!decompressData) {
+				// The header already holds the start time and sample count, so
+				// step over the compressed samples instead of reading them.
+				skipFully(lengthOfBlockBytes);
+				TimeSeriesPage page = new TimeSeriesPage();
+				page.timeStart = redHeader.block_start_time();
+				page.timeEnd = page.timeStart
+						+ (long) (sampleCount * samplingPeriodMicros);
+				page.sampleCount = sampleCount;
+				pages.add(page);
+				blocksRead++;
+				continue;
+			}
 
 			byte[] restOfBlock = new byte[lengthOfBlockBytes];
 			mefInputStream.readFully(restOfBlock);
@@ -193,10 +209,30 @@ public final class MEFStreamer implements Closeable {
 							0,
 							samplingPeriodMicros,
 							decompressData);
+			pageAndBytesRead.page.sampleCount = sampleCount;
 			pages.add(pageAndBytesRead.page);
 			blocksRead++;
 		}
 		return pages;
+	}
+
+	/**
+	 * Skips exactly {@code count} bytes of the file.
+	 *
+	 * skipBytes may skip fewer than asked and returns 0 at end of file, so a
+	 * short skip is followed by a one-byte read, which throws EOFException on
+	 * a truncated file instead of looping forever.
+	 */
+	private void skipFully(int count) throws IOException {
+		int left = count;
+		while (left > 0) {
+			int skipped = mefInputStream.skipBytes(left);
+			if (skipped <= 0) {
+				mefInputStream.readByte();
+				skipped = 1;
+			}
+			left -= skipped;
+		}
 	}
 
 	/**
