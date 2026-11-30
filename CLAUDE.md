@@ -15,9 +15,10 @@ Java 8 source level, Maven, JUnit 4.
 
 ```
 mvn package                  # jar-with-dependencies in target/
-mvn test                     # 26 tests
+mvn test                     # 41 tests
 java -jar target/mef2streamer-0.0.1-SNAPSHOT-jar-with-dependencies.jar <input-dir>
 MEF_CHANNELS=A1,B2 java -jar ... <input-dir>    # convert a subset
+MEF_SCAN_ONLY=1 java -jar ... <input-dir>       # metadata and segments, no samples
 ```
 
 Small real MEF fixtures for an end-to-end check live at
@@ -77,6 +78,12 @@ This is the whole public surface. Changing any of it breaks the processor:
 - Frame protocol `[type:1][len:4 LE][payload]`, types 1–5. See README.
 - `CHANNEL_META` JSON keys. The processor reads `voltage_conversion_factor` and
   warns loudly if it is absent.
+- With `MEF_SCAN_ONLY` unset the output is byte-for-byte what it was before the
+  flag existed. `scan_only` appears in `CHANNEL_META` only when the flag is on.
+
+A second consumer exists: `timeseries-mef-to-zarr` downloads a released jar
+(`MEF2STREAMER_VERSION` in its Dockerfile) and runs it once to scan and once
+per channel to convert. `MEF_SCAN_ONLY` was added for its scan.
 
 The processor's Dockerfile clones this repo at `EDFWRITER_REF` (default `main`)
 and builds it, so anything merged to main ships on the next processor image
@@ -87,6 +94,17 @@ build. There is no release or version pin by default.
 **stdout is the protocol.** Any `System.out.println` in the main path injects
 bytes into the frame stream and desynchronises the reader. All diagnostics use
 `System.err`. Several strays were fixed in the cleanup; don't reintroduce them.
+
+**`MEF_SCAN_ONLY=1` reads block headers and skips the samples** (`MEFStreamer`
+with `decompressData` false). The scan's sample count is the header's
+`sample_count`, the same field the decoder sizes its output array by, so the two
+modes agree unless a block is corrupt. Checked on 2026-11-30 on the two
+fixtures and three subject recordings: scan frames equal full-run frames minus
+`SAMPLES_INT32`. The skip is a real seek on Java 17, where
+`ChannelInputStream` overrides `skip`. A runtime without that override reads
+and discards, which is still correct but bound by disk speed. A reader built before the flag counts
+samples from the bytes received, so it must learn `scan_only` before the flag is
+turned on for it.
 
 **Samples are raw A/D counts, not microvolts.** `voltage_conversion_factor` in
 `CHANNEL_META` is the only thing that makes them a physical measurement. Its

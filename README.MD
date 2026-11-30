@@ -97,6 +97,30 @@ MEF_CHANNELS="EEG AD 01-Ref,EEG PT 01-Ref" java -jar mefstreamer.jar /data/input
   a single frame. Converting the subset that happened to match would look like a
   successful run that is quietly short a channel.
 
+## Scanning without decoding
+
+`MEF_SCAN_ONLY=1` sends each channel's metadata and segments and no samples.
+Use it when the caller needs the start time, sample count and gaps of every
+channel before it reads any data.
+
+```
+MEF_SCAN_ONLY=1 java -jar mefstreamer.jar /data/input
+```
+
+- The stream is the same as a full run with the `SAMPLES_INT32` frames left
+  out: same `SEGMENT_START` and `SEGMENT_END` payloads, in the same order.
+- `CHANNEL_META` gains `"scan_only": true`. A reader that counts samples from
+  the bytes it receives must take the count from `SEGMENT_END` when it sees
+  that key, or every channel looks empty.
+- Each block's start time and sample count come from its header; the
+  compressed samples are skipped, not read. A 1.1 GB channel scanned in about
+  3 seconds on a laptop; a full decode of a file that size takes about a
+  minute there.
+- Bad sample data is not noticed, because it is never decoded. A file cut
+  short still fails.
+- `1` is on. Unset, empty or `0` is off. Any other value exits 1.
+- Works together with `MEF_CHANNELS`.
+
 ## Exit codes
 
 `0` only on a complete conversion. `1` for: no argument, path is not a
@@ -123,7 +147,8 @@ little-endian. Frames are flushed as they are produced.
 Channels are emitted one after another. A `CHANNEL_META` frame means the
 previous channel is finished and a new one has begun; there is no explicit
 channel-end frame. Within a channel there is one or more
-`SEGMENT_START … SAMPLES_INT32 … SEGMENT_END` groups.
+`SEGMENT_START … SAMPLES_INT32 … SEGMENT_END` groups. With `MEF_SCAN_ONLY=1`
+the groups hold no `SAMPLES_INT32` frames.
 
 ### CHANNEL_META
 

@@ -29,18 +29,62 @@ public class FrameStreamer {
     static final String BATCH_ENV_VAR = "MEF_BLOCK_BATCH";
     static final int DEFAULT_BLOCK_BATCH = 512;
 
+    /** Set to 1 to send every frame except the samples. See scanOnly. */
+    static final String SCAN_ENV_VAR = "MEF_SCAN_ONLY";
+
     private final File[] files;
     private final String directoryPath;
     private final String subjectid;
     private final int numsignals;
+    private final boolean scanOnly;
 
     public FrameStreamer(File[] mefFiles, String directoryPath, String subjectid, int numsignals) {
+        this(mefFiles, directoryPath, subjectid, numsignals, false);
+    }
+
+    /**
+     * With scanOnly the stream carries the same CHANNEL_META, SEGMENT_START,
+     * SEGMENT_END and END frames as a full run and no SAMPLES_INT32 frames.
+     * Each block's start time and sample count are read from its header and
+     * the compressed samples are skipped, so a channel takes seconds instead
+     * of minutes.
+     */
+    public FrameStreamer(File[] mefFiles, String directoryPath, String subjectid, int numsignals,
+                         boolean scanOnly) {
         this.files = mefFiles;
         this.directoryPath = directoryPath;
         this.subjectid = subjectid;
         this.numsignals = numsignals;
+        this.scanOnly = scanOnly;
 
-        System.err.println("JAVA: FrameStreamer init with " + (files == null ? 0 : files.length) + " files");
+        System.err.println("JAVA: FrameStreamer init with " + (files == null ? 0 : files.length) + " files"
+                + (scanOnly ? " (scan only, no samples)" : ""));
+    }
+
+    /**
+     * Reads the MEF_SCAN_ONLY value: 1 is on; unset, empty or 0 is off.
+     *
+     * Anything else throws. A typo that quietly meant "decode everything"
+     * would cost hours before anyone noticed.
+     */
+    static boolean scanOnly(String raw) {
+        if (raw == null) return false;
+        final String value = raw.trim();
+        if (value.isEmpty() || value.equals("0")) return false;
+        if (value.equals("1")) return true;
+        throw new IllegalArgumentException(
+                SCAN_ENV_VAR + " must be 0 or 1, got \"" + raw + "\"");
+    }
+
+    /**
+     * Marks a CHANNEL_META payload as coming from a scan.
+     *
+     * A reader that counts samples from the SAMPLES_INT32 bytes would see
+     * none and call the channel empty. scan_only tells it to take the count
+     * from SEGMENT_END instead. A full run never carries the key.
+     */
+    static String withScanOnly(String metaJson) {
+        return metaJson.substring(0, metaJson.length() - 1) + ",\"scan_only\":true}";
     }
 
     /** Little JSON string escaper (Java 8–11 friendly). */
@@ -156,7 +200,7 @@ public class FrameStreamer {
                     : fileName;
 
             try (RandomAccessFile raf = new RandomAccessFile(inputFile.getAbsolutePath(), "r")) {
-                MEFStreamer streamer = new MEFStreamer(raf);
+                MEFStreamer streamer = new MEFStreamer(raf, !scanOnly);
                 MefHeader2 header = streamer.getMEFHeader();
 
                 final double rateHz = header.getSamplingFrequency();
@@ -189,6 +233,7 @@ public class FrameStreamer {
                 final double voltageConversionFactor = header.getVoltageConversionFactor();
                 String metaJson = channelMetaJson(channelName, typeStr, description, lowCut, highCut,
                         rateHz, voltageConversionFactor, reportedStartUs, reportedEndUs);
+                if (scanOnly) metaJson = withScanOnly(metaJson);
                 System.err.println("JAVA: Sending CHANNEL_META for " + channelName);
                 fr.send(CHANNEL_META, metaJson.getBytes(StandardCharsets.UTF_8));
                 System.err.println("JAVA: Sent CHANNEL_META");
@@ -214,7 +259,11 @@ public class FrameStreamer {
                     blockIdx++;
                     if (page == null) continue;
                     final long pageStartUs = page.timeStart;
-                    final int n = (page.values == null ? 0 : page.values.length);
+                    // A scan has no decoded values; the block header's count
+                    // is the same number the decoder sizes its output by.
+                    final int n = scanOnly
+                            ? page.sampleCount
+                            : (page.values == null ? 0 : page.values.length);
                     if (n <= 0) continue;
 
                     if (observedStartUs == null) observedStartUs = pageStartUs;
@@ -248,19 +297,21 @@ public class FrameStreamer {
                         }
                     }
 
-                    // SAMPLES_INT32 for this page
-                    final int needed = n * 4;
-                    if (pageBytes.length < needed) {
-                        pageBytes = new byte[Math.max(needed, 1 << 18)]; // >=256KB
-                        pageBuf = ByteBuffer.wrap(pageBytes).order(ByteOrder.LITTLE_ENDIAN);
+                    // SAMPLES_INT32 for this page. A scan sends none.
+                    if (!scanOnly) {
+                        final int needed = n * 4;
+                        if (pageBytes.length < needed) {
+                            pageBytes = new byte[Math.max(needed, 1 << 18)]; // >=256KB
+                            pageBuf = ByteBuffer.wrap(pageBytes).order(ByteOrder.LITTLE_ENDIAN);
+                        }
+                        pageBuf.clear();
+                        for (int v : page.values) pageBuf.putInt(v);
+                        // send only used bytes
+                        fr.send(SAMPLES_INT32, pageBytes, 0, needed);
+                        bytesSinceLog += needed;
                     }
-                    pageBuf.clear();
-                    for (int v : page.values) pageBuf.putInt(v);
-                    // send only used bytes
-                    fr.send(SAMPLES_INT32, pageBytes, 0, needed);
 
                     segSamples += n;
-                    bytesSinceLog += needed;
 
                     if (bytesSinceLog >= LOG_EVERY_BYTES) {
                         System.err.printf("JAVA: Wrote ~%d MB of samples in current segment%n", (bytesSinceLog / (1024 * 1024)));

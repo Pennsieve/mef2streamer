@@ -60,8 +60,18 @@ public class MEFStreamerMain {
         // Number of channels (aka the number of mef files we are converting)
         int numsignals = mefFiles.length;
 
-        // 2. Stream the selected channels to stdout.
-        FrameStreamer streamer = new FrameStreamer(mefFiles, directoryPath, subjectid, numsignals);
+        // 2. MEF_SCAN_ONLY=1 sends each channel's metadata and segments without
+        //    decoding a sample. A value that is neither 0 nor 1 is fatal.
+        boolean scanOnly = false;
+        try {
+            scanOnly = FrameStreamer.scanOnly(System.getenv(FrameStreamer.SCAN_ENV_VAR));
+        } catch (IllegalArgumentException e) {
+            System.err.println("JAVA: " + e.getMessage());
+            System.exit(1);
+        }
+
+        // 3. Stream the selected channels to stdout.
+        FrameStreamer streamer = new FrameStreamer(mefFiles, directoryPath, subjectid, numsignals, scanOnly);
 
         try {
             streamer.build();

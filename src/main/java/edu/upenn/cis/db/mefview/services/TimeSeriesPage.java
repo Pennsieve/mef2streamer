@@ -26,4 +26,6 @@ public class TimeSeriesPage implements Serializable {
 	public long timeStart;
 	public long timeEnd;
 	public int[] values = nullSet;
+	/** Samples in the block, from its header. Set even when values is not. */
+	public int sampleCount;
 }
